@@ -1,5 +1,12 @@
 // Dobânzi și rate de la investiții, puse pe contul ales: automat sau după „Da, au venit” în bot
-import { duePayouts } from "./invest.ts";
+import { duePayouts, taxRate } from "./invest.ts";
+
+// Investiția cu impozitul ei pe dobândă (setările familiei), ca plățile să fie nete
+// deno-lint-ignore no-explicit-any
+export async function withTax(db: any, inv: any) {
+  const { data } = await db.from("families").select("tax_rates").eq("id", inv.family_id).maybeSingle();
+  return { ...inv, _tax: taxRate(inv, data?.tax_rates ?? {}) };
+}
 
 // deno-lint-ignore no-explicit-any
 type Any = any;

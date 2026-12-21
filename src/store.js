@@ -6,7 +6,7 @@ import { todayISO, uuid } from './lib/format.js'
 import { cacheGet, cacheSet, cacheDel } from './lib/cache.js'
 import { toast } from './components/Toast.js'
 import { t as tr } from './lib/i18n.js'
-import { accruedInterest, liveAccrued, perDay, assetValue, couponInfo, annuityInfo, duePayouts } from './lib/invest.js'
+import { accruedInterest, liveAccrued, perDay, assetValue, couponInfo, annuityInfo, duePayouts as duePayoutsRaw, taxRate, payoutSchedule as payoutScheduleRaw } from './lib/invest.js'
 import { detectSubscriptions, suggestBudget } from './lib/insights.js'
 import { schedule } from './lib/loan.js'
 import { nextDue, parseShopping } from './lib/taskparse.js'
@@ -496,6 +496,16 @@ export const debtMdl = computed(() =>
 
 // ───────────── Investiții ─────────────
 export const ACCRUING = ['gov_bond', 'tbill', 'other']
+// Impozitul pe dobândă: fracția pentru o investiție (0 dacă îl achiți singur)
+export const invTax = (inv) => taxRate(inv, S.family?.tax_rates)
+const keep = (inv) => 1 - invTax(inv)
+export const duePayouts = (inv, today) => duePayoutsRaw({ ...inv, _tax: invTax(inv) }, today)
+export const payoutSchedule = (inv) => payoutScheduleRaw({ ...inv, _tax: invTax(inv) })
+export async function saveTaxRates(rates) {
+  const { data, error } = await supabase.from('families').update({ tax_rates: rates }).eq('id', S.family.id).select().single()
+  if (error) throw error
+  S.family.tax_rates = data.tax_rates
+}
 const DAY = 86400000
 
 // Dobânda acumulată: suma × rata × zile / 365 (ca la eVMS), până la scadență
@@ -507,19 +517,23 @@ export function investStatus(inv, today = todayISO()) {
   const coupon = ACCRUING.includes(inv.kind) ? couponInfo(amount, inv.rate, inv.start_date, inv.maturity_date, inv.coupon_freq, today) : null
   // P2P: rată lunară egală; valoarea = ce n-a fost încă rambursat (+ dobânda de la ultima rată)
   const annuity = inv.kind === 'p2p' && inv.current_value == null ? annuityInfo(amount, inv.rate, inv.start_date, inv.maturity_date, today) : null
-  const accrued = annuity ? annuity.accrued : ACCRUING.includes(inv.kind) ? accruedInterest(amount, inv.rate, coupon ? coupon.last : inv.start_date, end) : 0
+  const k = keep(inv) // dobânda netă, după impozitul reținut
+  const accrued = (annuity ? annuity.accrued : ACCRUING.includes(inv.kind) ? accruedInterest(amount, inv.rate, coupon ? coupon.last : inv.start_date, end) : 0) * k
   const txReceived = S.transactions
     .filter((x) => x.investment_id === inv.id && x.kind === 'income')
     .reduce((s, x) => s + Number(x.amount) * (accountById(x.account_id)?.currency === inv.currency ? 1 : (S.rates[accountById(x.account_id)?.currency] ?? 1) / (S.rates[inv.currency] ?? 1)), 0)
-  const received = txReceived > 0 ? txReceived : annuity ? annuity.received : 0
+  const received = txReceived > 0 ? txReceived : annuity ? annuity.received - annuity.interestPaid * (1 - k) : 0
   const returned = S.transactions.filter((x) => x.investment_id === inv.id && x.kind === 'divest')
     .reduce((s, x) => s + Number(x.amount), 0)
   const closed = inv.status === 'closed'
   const value = closed ? 0 : inv.current_value != null ? Number(inv.current_value) : annuity ? annuity.remaining + annuity.accrued : ACCRUING.includes(inv.kind) ? amount + accrued : amount
-  const total = annuity ? annuity.totalInterest : inv.rate && inv.maturity_date && ACCRUING.includes(inv.kind)
+  const totalGross = annuity ? annuity.totalInterest : inv.rate && inv.maturity_date && ACCRUING.includes(inv.kind)
     ? accruedInterest(amount, inv.rate, inv.start_date, inv.maturity_date)
     : null
-  return { accrued, received, returned, value, closed, expectedAtMaturity: total, days, coupon, annuity }
+  const total = totalGross == null ? null : Math.round(totalGross * k * 100) / 100
+  const r2 = (x) => Math.round(x * 100) / 100
+  const couponNet = coupon ? { ...coupon, nextAmount: r2(coupon.nextAmount * k), paidTotal: r2(coupon.paidTotal * k) } : null
+  return { accrued, received, returned, value, closed, expectedAtMaturity: total, expectedGross: totalGross, tax: 1 - k, days, coupon: couponNet, annuity }
 }
 
 export const investStatuses = computed(() => Object.fromEntries(S.investments.map((i) => [i.id, investStatus(i)])))
@@ -556,7 +570,7 @@ export function liveInvestValue(inv, now = Date.now()) {
   if (!st || st.closed) return 0
   const li = liveInfo(inv)
   if (!li) return st.value
-  return li.base + liveAccrued(li.base, inv.rate, li.since, msOf(inv.maturity_date), now)
+  return li.base + liveAccrued(li.base, inv.rate, li.since, msOf(inv.maturity_date), now) * keep(inv)
 }
 
 // Depozite cu dobândă: estimare de la ultima dobândă primită (sau de la deschiderea contului)
@@ -582,10 +596,10 @@ export function depositLive(a, now = Date.now()) {
 export function earnedInterest(i, li = liveInfo(i), v = liveInvestValue(i), now = Date.now()) {
   if (!li) return 0
   const amount = Number(i.amount)
-  if (i.current_value == null && ACCRUING.includes(i.kind)) return liveAccrued(amount, i.rate, msOf(i.start_date), msOf(i.maturity_date), now)
+  if (i.current_value == null && ACCRUING.includes(i.kind)) return liveAccrued(amount, i.rate, msOf(i.start_date), msOf(i.maturity_date), now) * keep(i)
   if (i.current_value == null && i.kind === 'p2p') {
     const a = annuityInfo(amount, i.rate, i.start_date, i.maturity_date, todayISO())
-    if (a) return a.interestPaid + (v - li.base)
+    if (a) return a.interestPaid * keep(i) + (v - li.base)
   }
   // valoare scrisă de mână: creșterea față de suma investită, plus ce s-a strâns de atunci
   return Math.max(0, (i.current_value != null ? Number(i.current_value) - amount : 0)) + (v - li.base)
@@ -601,7 +615,7 @@ export function growthAt(now = Date.now()) {
     if (!li) continue
     // Toată dobânda câștigată de la cumpărare până acum, inclusiv cupoanele / ratele deja primite
     accrued += toMdl(earnedInterest(i, li, v, now), i.currency)
-    if (!i.maturity_date || msOf(i.maturity_date) > now) daily += toMdl(perDay(li.base, i.rate), i.currency)
+    if (!i.maturity_date || msOf(i.maturity_date) > now) daily += toMdl(perDay(li.base, i.rate) * keep(i), i.currency)
   }
   let deposit = 0
   for (const a of activeAccounts.value) {

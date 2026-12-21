@@ -70,7 +70,7 @@ const monthsBetween = (a, b) => {
   return (y2 - y1) * 12 + (m2 - m1) - (d2 < d1 ? 1 : 0)
 }
 // Graficul complet al ratelor: [{ date, interest, principal, balance }]
-export function annuityRows(amount, ratePct, start, maturity) {
+export function annuityRows(amount, ratePct, start, maturity, tax = 0) {
   const P = Number(amount) || 0
   if (!P || !ratePct || !start || !maturity) return []
   const n = monthsBetween(start, maturity)
@@ -86,24 +86,34 @@ export function annuityRows(amount, ratePct, start, maturity) {
     // în cenți; ultima rată ia restul, ca suma întoarsă să fie exact cât s-a investit
     const pr = k === n ? Math.round((P - given) * 100) / 100 : Math.round(principal * 100) / 100
     given += pr
-    out.push({ date: addMonthsISO(start, k), interest: Math.round(interest * 100) / 100, principal: pr, balance: Math.round(bal * 100) / 100 })
+    out.push({ date: addMonthsISO(start, k), interest: Math.round(interest * (1 - tax) * 100) / 100, gross: Math.round(interest * 100) / 100, principal: pr, balance: Math.round(bal * 100) / 100 })
   }
   return out
 }
 
 // Toate plățile pe care le face o investiție: dobânzi (cupoane / rate) și suma înapoi, cu data lor
+// Impozitul pe dobândă (fracție): 0 dacă îl achiți singur; altfel procentul investiției, al familiei pe tip, sau 6%
+export const TAX_DEFAULT = 6
+export function taxRate(inv, familyRates) {
+  if (!inv || inv.tax_withheld === false) return 0
+  const r = inv.tax_rate ?? familyRates?.[inv.kind] ?? TAX_DEFAULT
+  return Math.max(0, Math.min(50, Number(r) || 0)) / 100
+}
+// Plățile, cu dobânda netă (după impozitul reținut); inv._tax = fracția, pusă de cine cheamă (taxRate)
 export function payoutSchedule(inv) {
+  const tax = Number(inv._tax) || 0
+  const net = (x) => Math.round(x * (1 - tax) * 100) / 100
   const amount = Number(inv.amount) || 0
   if (!amount || !inv.rate || !inv.start_date) return []
-  if (inv.kind === 'p2p') return annuityRows(amount, inv.rate, inv.start_date, inv.maturity_date)
+  if (inv.kind === 'p2p') return annuityRows(amount, inv.rate, inv.start_date, inv.maturity_date, tax)
   if (!['gov_bond', 'tbill', 'other'].includes(inv.kind)) return []
   const freq = inv.coupon_freq || 'maturity'
   if (freq === 'maturity' || !FREQ_MONTHS[freq]) {
-    return inv.maturity_date ? [{ date: inv.maturity_date, interest: accruedInterest(amount, inv.rate, inv.start_date, inv.maturity_date), principal: amount }] : []
+    return inv.maturity_date ? [{ date: inv.maturity_date, interest: net(accruedInterest(amount, inv.rate, inv.start_date, inv.maturity_date)), gross: accruedInterest(amount, inv.rate, inv.start_date, inv.maturity_date), principal: amount }] : []
   }
   const horizon = addMonthsISO(inv.start_date, 12 * 30)
   const dates = couponDates(inv.start_date, inv.maturity_date, freq, horizon)
-  return dates.map((d, i) => ({ date: d, interest: accruedInterest(amount, inv.rate, i ? dates[i - 1] : inv.start_date, d), principal: d === inv.maturity_date ? amount : 0 }))
+  return dates.map((d, i) => { const g = accruedInterest(amount, inv.rate, i ? dates[i - 1] : inv.start_date, d); return { date: d, interest: net(g), gross: g, principal: d === inv.maturity_date ? amount : 0 } })
 }
 // Plățile venite până azi și încă neadăugate (după `paid_through`)
 export const duePayouts = (inv, today) => payoutSchedule(inv).filter((p) => p.date <= today && (!inv.paid_through || p.date > inv.paid_through))

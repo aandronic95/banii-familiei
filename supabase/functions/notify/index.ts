@@ -11,7 +11,7 @@ import { addPayout, convert, payKeyboard, PT } from "../_shared/payouts.ts";
 import { behindText, type Commit, newCommits, releaseText, UPSTREAM } from "../_shared/release.ts";
 import { AT, lowBalance, paceAlerts } from "../_shared/alerts2.ts";
 import { allowanceDue } from "../_shared/allowance.ts";
-import { accruedInterest, couponDates, duePayouts } from "../_shared/invest.ts";
+import { accruedInterest, couponDates, duePayouts, taxRate } from "../_shared/invest.ts";
 import { nextEventDate, turning } from "../_shared/home.ts";
 import { nowLocalHM, taskButtons, taskLine, T as TT } from "../_shared/tasks.ts";
 
@@ -240,7 +240,10 @@ async function daily(today: string) {
 
     // Dobânzi / rate de la investiții pe contul ales (automat sau după „Da, au venit”)
     const { data: payInv } = await db.from("investments").select("*").eq("family_id", f.id).neq("status", "closed").not("payout_account_id", "is", null);
-    for (const inv of payInv ?? []) {
+    const { data: famRow } = await db.from("families").select("tax_rates").eq("id", f.id).maybeSingle();
+    const taxOf = (i: Any) => taxRate(i, famRow?.tax_rates ?? {});
+    for (const inv0 of payInv ?? []) {
+      const inv = { ...inv0, _tax: taxOf(inv0) };
       const acc = (famAccs ?? []).find((a) => a.id === inv.payout_account_id && !a.archived);
       if (!acc) continue;
       const due = duePayouts(inv, today);
@@ -408,7 +411,7 @@ async function daily(today: string) {
       const dates: string[] = couponDates(i.start_date, i.maturity_date, i.coupon_freq, today);
       const k = dates.indexOf(today);
       if (k < 0 || today === i.maturity_date || !(await once(`coupon:${i.id}:${today}`))) continue;
-      const amt = accruedInterest(Number(i.amount), Number(i.rate), k ? dates[k - 1] : i.start_date, today);
+      const amt = accruedInterest(Number(i.amount), Number(i.rate), k ? dates[k - 1] : i.start_date, today) * (1 - taxOf(i));
       const label = i.code ? `${i.name} ${i.code}` : i.name;
       await send(members, "invest", (lg) => T[lg].coupon(label, fmt(amt), i.currency));
     }

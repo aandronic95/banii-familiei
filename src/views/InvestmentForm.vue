@@ -2,10 +2,10 @@
 import { CURRENCIES, FX } from '../lib/currencies.js'
 import { reactive, ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { S, me, save, remove, activeAccounts, balances, investStatus, convertTo, accountById } from '../store.js'
+import { S, me, save, remove, activeAccounts, balances, investStatus, convertTo, accountById, payoutSchedule, invTax } from '../store.js'
 import { t } from '../lib/i18n.js'
 import { parseAmount, todayISO, money, dateLong } from '../lib/format.js'
-import { accruedInterest, payoutSchedule, lastPayoutBefore } from '../lib/invest.js'
+import { accruedInterest, lastPayoutBefore, taxRate, TAX_DEFAULT } from '../lib/invest.js'
 import { confirmDialog, haptic } from '../lib/telegram.js'
 import { toast } from '../components/Toast.js'
 import Icon from '../components/Icon.vue'
@@ -37,18 +37,21 @@ const f = reactive({
   note: orig?.note ?? '',
   payout_account_id: orig?.payout_account_id ?? '',
   payout_mode: orig?.payout_mode ?? 'confirm',
+  tax_withheld: orig?.tax_withheld ?? true,
+  tax_rate: orig?.tax_rate != null ? String(Number(orig.tax_rate)).replace('.', ',') : '',
 })
 // Prima plată (dobândă / rată) care se va adăuga pe contul ales: cele de până azi nu se mai adaugă
 const nextPayout = computed(() => {
   const amount = parseAmount(f.amount)
   if (!(amount > 0) || !f.payout_account_id) return null
-  const inv = { kind: f.kind, amount, rate: parseAmount(f.rate) || null, start_date: f.start_date, maturity_date: f.maturity_date || null, coupon_freq: hasCoupon.value ? f.coupon_freq : 'maturity' }
+  const inv = { kind: f.kind, amount, rate: parseAmount(f.rate) || null, start_date: f.start_date, maturity_date: f.maturity_date || null, coupon_freq: hasCoupon.value ? f.coupon_freq : 'maturity', tax_withheld: f.tax_withheld, tax_rate: f.tax_rate === '' ? null : parseAmount(f.tax_rate) }
   const after = orig?.payout_account_id && orig.paid_through ? orig.paid_through : todayISO()
   const p = payoutSchedule(inv).find((x) => x.date > after)
   const acc = accountById(f.payout_account_id)
   return p && acc ? { date: p.date, amount: convertTo(p.interest + p.principal, f.currency, acc.currency), cur: acc.currency } : null
 })
 // Plata dobânzii se alege doar pentru obligațiuni / bonuri / alte depozite cu dobândă
+const famTaxOf = (kind) => Number(S.family?.tax_rates?.[kind] ?? TAX_DEFAULT)
 const hasCoupon = computed(() => ['gov_bond', 'tbill', 'other'].includes(f.kind))
 // Implicit: obligațiuni de stat (eVMS) la 6 luni, bonuri de trezorerie la scadență
 watch(() => f.kind, (k) => { if (isNew) f.coupon_freq = k === 'gov_bond' ? 'semiannual' : 'maturity' })
@@ -72,7 +75,7 @@ if (isNew && !f.name) f.name = t('invKind_' + f.kind)
 const preview = computed(() => {
   const amount = parseAmount(f.amount)
   if (!(amount > 0)) return null
-  return investStatus({ id: orig?.id || '_', kind: f.kind, amount, rate: parseAmount(f.rate) || null, start_date: f.start_date || todayISO(), maturity_date: f.maturity_date || null, current_value: f.current_value === '' ? null : parseAmount(f.current_value), status: f.status, currency: f.currency, coupon_freq: hasCoupon.value ? f.coupon_freq : 'maturity' })
+  return investStatus({ id: orig?.id || '_', kind: f.kind, amount, rate: parseAmount(f.rate) || null, start_date: f.start_date || todayISO(), maturity_date: f.maturity_date || null, current_value: f.current_value === '' ? null : parseAmount(f.current_value), status: f.status, currency: f.currency, coupon_freq: hasCoupon.value ? f.coupon_freq : 'maturity', tax_withheld: f.tax_withheld, tax_rate: f.tax_rate === '' ? null : parseAmount(f.tax_rate) })
 })
 const accLabel = (a) => `${a.name} · ${money(balances.value[a.id])} ${a.currency}`
 const payAccounts = computed(() => activeAccounts.value.filter((a) => a.currency === f.currency))
@@ -92,6 +95,7 @@ async function submit() {
       current_value: f.current_value === '' ? null : parseAmount(f.current_value), value_date: f.current_value === '' ? null : todayISO(),
       status: f.status, member_id: f.member_id || null, account_id: f.account_id || pay.value || null, note: f.note.trim() || null,
       payout_account_id: f.payout_account_id || null, payout_mode: f.payout_mode,
+      tax_withheld: !!f.tax_withheld, tax_rate: f.tax_withheld && f.tax_rate !== '' && parseAmount(f.tax_rate) >= 0 ? parseAmount(f.tax_rate) : null,
       // contul ales acum: plățile de până azi nu se mai adaugă (sunt deja în sold, dacă au venit)
       ...(f.payout_account_id && !orig?.payout_account_id ? { paid_through: lastPayoutBefore({ kind: f.kind, amount, rate: f.rate === '' ? null : parseAmount(f.rate), start_date: f.start_date || todayISO(), maturity_date: f.maturity_date || null, coupon_freq: hasCoupon.value ? f.coupon_freq : 'maturity' }, todayISO()) } : {}),
     })
@@ -109,7 +113,7 @@ function collect() {
   // suma ultimului cupon plătit (eVMS / licitații), ca să nu o mai scrii de mână
   const c = investStatus(orig).coupon
   const last = c?.paid ? c.dates[c.paid - 1] : null
-  const amount = last ? accruedInterest(orig.amount, orig.rate, c.paid > 1 ? c.dates[c.paid - 2] : orig.start_date, last) : ''
+  const amount = last ? Math.round(accruedInterest(orig.amount, orig.rate, c.paid > 1 ? c.dates[c.paid - 2] : orig.start_date, last) * (1 - invTax(orig)) * 100) / 100 : ''
   router.push({ path: '/tx/new', query: { amount: amount ? String(amount) : undefined, kind: 'income', investment: orig.id, category: S.categories.find((c) => c.kind === 'income' && c.icon === 'percent')?.id || '', account: orig.account_id || '' } })
 }
 
@@ -190,9 +194,10 @@ async function del() {
       <div class="kv"><span class="muted">{{ t('invValue') }}</span><b>{{ money(preview.value) }} {{ f.currency }}</b></div>
       <div v-if="preview.accrued" class="kv"><span class="muted">{{ t('invProfit') }} ({{ t('accruedSoFar') }})</span><b class="bf-income">+{{ money(preview.accrued) }}</b></div>
       <div v-if="preview.expectedAtMaturity" class="kv"><span class="muted">{{ t('expectedAtMaturity') }}</span><b>+{{ money(preview.expectedAtMaturity) }}</b></div>
+      <div v-if="preview.expectedGross && preview.tax > 0" class="kv cap"><span>{{ t('taxLine', String(Math.round(preview.tax * 1000) / 10).replace('.', ','), money(preview.expectedGross)) }}</span><span>−{{ money(preview.expectedGross - preview.expectedAtMaturity) }}</span></div>
       <template v-if="preview.annuity">
         <div class="kv"><span class="muted">{{ t('annMonthly') }}</span><b>{{ money(preview.annuity.pmt) }} {{ f.currency }}</b></div>
-        <div class="kv"><span class="muted">{{ t('annPaid', preview.annuity.paid, preview.annuity.n) }}</span><b class="bf-income">+{{ money(preview.annuity.received) }}</b></div>
+        <div class="kv"><span class="muted">{{ t('annPaid', preview.annuity.paid, preview.annuity.n) }}</span><b class="bf-income">+{{ money(preview.received) }}</b></div>
         <div class="kv"><span class="muted">{{ t('annRemaining') }}</span><b>{{ money(preview.annuity.remaining) }}</b></div>
         <div v-if="preview.annuity.next" class="kv"><span class="muted">{{ t('couponNext', dateLong(preview.annuity.next)) }}</span><b>{{ money(preview.annuity.nextAmount) }}</b></div>
         <p class="hint" style="margin: 0;">{{ t('annHint') }}</p>
@@ -228,6 +233,19 @@ async function del() {
         <option v-for="a in payAccounts" :key="a.id" :value="a.id">{{ accLabel(a) }}</option>
       </select>
       <span class="hint">{{ t('paidFromHint') }}</span>
+    </div>
+
+    <div v-if="['gov_bond', 'tbill', 'other', 'p2p', 'stocks'].includes(f.kind)" class="fld">
+      <span class="lbl">{{ t('taxTitle') }}</span>
+      <div class="seg" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+        <button type="button" :class="{ on: f.tax_withheld }" @click="f.tax_withheld = true">{{ t('taxAuto') }}</button>
+        <button type="button" :class="{ on: !f.tax_withheld }" @click="f.tax_withheld = false">{{ t('taxSelf') }}</button>
+      </div>
+      <div v-if="f.tax_withheld" style="display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center;">
+        <input id="i-tax" v-model="f.tax_rate" class="inp" inputmode="decimal" :placeholder="String(famTaxOf(f.kind)).replace('.', ',')" :aria-label="t('taxPct')">
+        <span class="hint" style="margin: 0;">{{ f.tax_rate === '' ? t('taxFromSettings', String(famTaxOf(f.kind)).replace('.', ',')) : t('taxOwn') }}</span>
+      </div>
+      <span class="hint">{{ f.tax_withheld ? t('taxAutoHint') : t('taxSelfHint') }}</span>
     </div>
 
     <div v-if="['gov_bond', 'tbill', 'other', 'p2p'].includes(f.kind)" class="fld">

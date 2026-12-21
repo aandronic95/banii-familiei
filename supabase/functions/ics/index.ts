@@ -4,7 +4,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { buildIcs, type CalEvent } from "../_shared/ical.ts";
 import { loanForRecurring, nextOccurrence, schedule } from "../_shared/loan.ts";
 import { dueDate } from "../_shared/recurring.ts";
-import { payoutSchedule } from "../_shared/invest.ts";
+import { payoutSchedule, taxRate } from "../_shared/invest.ts";
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
   auth: { persistSession: false, autoRefreshToken: false },
@@ -21,7 +21,7 @@ const TXT = {
 Deno.serve(async (req) => {
   const k = new URL(req.url).searchParams.get("k") ?? "";
   if (!/^[0-9a-f]{32,64}$/.test(k)) return new Response("not found", { status: 404 });
-  const { data: fam } = await db.from("families").select("id, name").eq("ics_token", k).maybeSingle();
+  const { data: fam } = await db.from("families").select("id, name, tax_rates").eq("ics_token", k).maybeSingle();
   if (!fam) return new Response("not found", { status: 404 });
   const f = fam.id;
   const { data: owner } = await db.from("members").select("lang").eq("family_id", f).eq("role", "owner").maybeSingle();
@@ -76,7 +76,7 @@ Deno.serve(async (req) => {
   }
   // Dobânzi / rate de la investiții
   for (const i of invs ?? []) {
-    for (const p of payoutSchedule(i)) {
+    for (const p of payoutSchedule({ ...i, _tax: taxRate(i, fam.tax_rates ?? {}) })) {
       if (p.date < from || p.date > to) continue;
       ev.push({ uid: `inv-${i.id}-${p.date}`, date: p.date, title: `📈 ${i.name} +${fmt(Number(p.interest) + Number(p.principal))} ${i.currency}`, note: t.coupon });
     }

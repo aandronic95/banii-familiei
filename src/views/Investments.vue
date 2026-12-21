@@ -1,13 +1,26 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { S, investStatuses, investedMdl, toMdl, memberById, growthAt, liveInvestValue, liveInfo } from '../store.js'
+import { S, investStatuses, investedMdl, toMdl, memberById, growthAt, liveInvestValue, liveInfo, isOwner, saveTaxRates } from '../store.js'
+import { TAX_DEFAULT } from '../lib/invest.js'
+import { parseAmount } from '../lib/format.js'
+import { toast } from '../components/Toast.js'
 import { t } from '../lib/i18n.js'
 import { money, money0, dateLong, daysUntil } from '../lib/format.js'
 import Icon from '../components/Icon.vue'
 import AnimatedNumber from '../components/AnimatedNumber.vue'
 import { nowMs } from '../lib/live.js'
 
+// Impozitul reținut pe tipuri (setarea familiei; doar proprietarul o schimbă)
+const TAX_KINDS = ['gov_bond', 'tbill', 'p2p', 'stocks', 'other']
+const taxOpen = ref(false)
+const taxEdit = ref({})
+function openTax() { taxEdit.value = Object.fromEntries(TAX_KINDS.map((k) => [k, String(S.family?.tax_rates?.[k] ?? TAX_DEFAULT).replace('.', ',')])); taxOpen.value = !taxOpen.value }
+async function saveTax() {
+  const r = {}
+  for (const k of TAX_KINDS) { const v = parseAmount(taxEdit.value[k]); if (v >= 0 && v <= 50) r[k] = v }
+  try { await saveTaxRates(r); taxOpen.value = false; toast(t('taxSaved')) } catch (e) { toast(t('error', e)) }
+}
 const router = useRouter()
 const showClosed = ref(false)
 const growth = computed(() => growthAt(nowMs.value))
@@ -121,5 +134,18 @@ function badge(i) {
     </section>
 
     <button v-if="hasClosed" type="button" class="link" @click="showClosed = !showClosed">{{ showClosed ? t('gHide') : t('stClosed') }}</button>
+    <div class="bf-card stack">
+      <button type="button" class="kv" style="all: unset; cursor: pointer; display: flex; justify-content: space-between;" :aria-expanded="taxOpen" @click="openTax">
+        <b>{{ t('taxSettings') }}</b><span class="muted">{{ TAX_KINDS.map((k) => (S.family?.tax_rates?.[k] ?? TAX_DEFAULT) + '%').filter((v, i, a) => a.indexOf(v) === i).join(' / ') }} ▾</span>
+      </button>
+      <template v-if="taxOpen">
+        <div v-for="k in TAX_KINDS" :key="k" class="kv" style="gap: 10px;">
+          <label :for="'tx-' + k">{{ t('invKind_' + k) }}</label>
+          <span style="display: flex; align-items: center; gap: 6px;"><input :id="'tx-' + k" v-model="taxEdit[k]" class="inp" inputmode="decimal" style="width: 80px; min-height: 36px;" :disabled="!isOwner">%</span>
+        </div>
+        <button v-if="isOwner" type="button" class="bf-btn bf-btn--primary" @click="saveTax">{{ t('save') }}</button>
+        <p class="hint" style="margin: 0;">{{ t('taxSettingsHint') }}</p>
+      </template>
+    </div>
   </main>
 </template>

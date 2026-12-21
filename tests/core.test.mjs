@@ -643,7 +643,7 @@ test('plățile investițiilor: cupoane, rate P2P, ce e de adăugat', async () =
   const p2p = { kind: 'p2p', amount: 25, rate: 21.9, start_date: '2026-07-13', maturity_date: '2029-07-13' }
   const rows = payoutSchedule(p2p)
   assert.equal(rows.length, 36)
-  assert.deepEqual(rows[0], { date: '2026-08-13', interest: 0.46, principal: 0.49, balance: 24.51 })
+  assert.deepEqual(rows[0], { date: '2026-08-13', interest: 0.46, gross: 0.46, principal: 0.49, balance: 24.51 })
   assert.equal(Math.round(rows.reduce((s, r) => s + r.principal, 0) * 100) / 100, 25)
   assert.equal(lastPayoutBefore(p2p, '2026-11-03'), '2026-10-13')
   assert.deepEqual(duePayouts({ ...p2p, paid_through: '2026-10-13' }, '2026-11-13').map((r) => r.date), ['2026-11-13'])
@@ -818,4 +818,17 @@ test('allowance.ts e copia exactă a allowance.js', async () => {
   const a = fs.readFileSync(new URL('../src/lib/allowance.js', import.meta.url), 'utf8')
   const b = fs.readFileSync(new URL('../supabase/functions/_shared/allowance.ts', import.meta.url), 'utf8')
   assert.equal(b.split('\n').slice(1).join('\n'), a)
+})
+
+test('impozitul pe dobândă: 6% implicit, pe tip, pe investiție, sau achitat singur', async () => {
+  const { taxRate, payoutSchedule } = await import('../src/lib/invest.js')
+  assert.equal(taxRate({ kind: 'gov_bond' }, {}), 0.06)
+  assert.equal(taxRate({ kind: 'p2p' }, { p2p: 7 }), 0.07)
+  assert.equal(taxRate({ kind: 'p2p', tax_rate: 3 }, { p2p: 7 }), 0.03)
+  assert.equal(taxRate({ kind: 'p2p', tax_withheld: false, tax_rate: 3 }, {}), 0)
+  const tb = { kind: 'tbill', amount: 10000, rate: 6.9, start_date: '2026-09-23', maturity_date: '2027-03-24', coupon_freq: 'maturity' }
+  const [g] = payoutSchedule(tb), [n] = payoutSchedule({ ...tb, _tax: 0.06 })
+  assert.deepEqual([g.interest, n.gross, n.interest, n.principal], [344.05, 344.05, 323.41, 10000])
+  const p = payoutSchedule({ kind: 'p2p', amount: 25, rate: 21.9, start_date: '2026-07-13', maturity_date: '2029-07-13', _tax: 0.06 })
+  assert.deepEqual([p[0].gross, p[0].interest, p[0].principal], [0.46, 0.43, 0.49])
 })

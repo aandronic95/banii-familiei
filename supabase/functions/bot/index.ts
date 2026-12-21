@@ -4,7 +4,7 @@ import { bigSpendAlert } from "../_shared/alert.ts";
 import { tripTag, withTag } from "../_shared/trip.ts";
 import { normalizeSpoken, transcribe, voiceConfig } from "../_shared/voice.ts";
 import { advance, confirmRec, RT } from "../_shared/recurring.ts";
-import { addPayout, advancePay, nextDue, PT } from "../_shared/payouts.ts";
+import { addPayout, advancePay, nextDue, PT, withTax } from "../_shared/payouts.ts";
 import { classifyDebt, convertDebt, debtLine, undoDebt } from "../_shared/debts.ts";
 import { AT, parseMoney } from "../_shared/alerts2.ts";
 import { QK, quickButtons, quickKeyboard } from "../_shared/quickkeys.ts";
@@ -134,7 +134,8 @@ Deno.serve(async (req) => {
     if (member && ["pok", "pno", "psk"].includes(action) && /^[0-9a-f-]{36}$/i.test(id ?? "")) {
       const date = String(cb.data).split(":")[2] ?? "";
       const lg = ru ? "ru" : "ro";
-      const { data: inv } = await db.from("investments").select("*").eq("id", id).eq("family_id", member.family_id).maybeSingle();
+      const { data: inv0 } = await db.from("investments").select("*").eq("id", id).eq("family_id", member.family_id).maybeSingle();
+      const inv = inv0 ? await withTax(db, inv0) : null;
       const row = inv ? nextDue(inv, "9999-12-31") : null;
       const edit = (text: string) => cb.message ? tg(BOT_TOKEN, "editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text }) : null;
       if (!inv || !row || row.date !== date) {
