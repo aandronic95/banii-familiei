@@ -2,7 +2,7 @@
 import { CURRENCIES, FX } from '../lib/currencies.js'
 import { reactive, ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { S, me, save, remove, activeAccounts, balances, investStatus, convertTo, accountById, payoutSchedule, invTax } from '../store.js'
+import { S, me, save, remove, activeAccounts, balances, investStatus, convertTo, accountById, payoutSchedule, invTax, refreshQuotes } from '../store.js'
 import { t } from '../lib/i18n.js'
 import { parseAmount, todayISO, money, dateLong } from '../lib/format.js'
 import { accruedInterest, lastPayoutBefore, taxRate, TAX_DEFAULT } from '../lib/invest.js'
@@ -106,6 +106,7 @@ async function submit() {
       })
     }
     haptic('success'); toast(t('saved')); router.back()
+    if (f.kind === 'stocks' && f.code) refreshQuotes(true).catch(() => {})
   } catch (e) { console.error(e); err.value = t('error', e) } finally { busy.value = false }
 }
 
@@ -162,11 +163,13 @@ async function del() {
       </div>
     </div>
     <div class="fld"><label for="i-n">{{ t('invName') }}</label><input id="i-n" v-model="f.name" class="inp" maxlength="50"></div>
-    <div class="fld"><label for="i-c">{{ t('invCode') }}</label><input id="i-c" v-model="f.code" class="inp" maxlength="40" :placeholder="f.kind === 'p2p' ? '092616781801' : 'MD4004002722'"></div>
+    <div class="fld"><label for="i-c">{{ f.kind === 'stocks' ? t('stockSymbol') : t('invCode') }}</label><input id="i-c" v-model="f.code" class="inp" maxlength="40" :placeholder="f.kind === 'stocks' ? 'NVDA' : f.kind === 'p2p' ? '092616781801' : 'MD4004002722'">
+      <span v-if="f.kind === 'stocks'" class="hint">{{ t('stockSymbolHint') }}</span>
+      <span v-if="f.kind === 'stocks' && orig?.price" class="hint">{{ t('stockNow', money(Number(orig.price)), orig.price_currency || f.currency, new Date(orig.price_at).toLocaleString()) }}</span></div>
 
     <div class="grid2">
       <div class="fld"><label for="i-a">{{ t('invInvested') }}, {{ f.currency }}</label><input id="i-a" v-model="f.amount" class="inp" inputmode="decimal"></div>
-      <div v-if="f.kind === 'gov_bond' || f.kind === 'tbill' || f.kind === 'stocks'" class="fld"><label for="i-u">{{ t('units') }}</label><input id="i-u" v-model="f.units" class="inp" inputmode="decimal"></div>
+      <div v-if="f.kind === 'gov_bond' || f.kind === 'tbill' || f.kind === 'stocks'" class="fld"><label for="i-u">{{ f.kind === 'stocks' ? t('stockUnits') : t('units') }}</label><input id="i-u" v-model="f.units" class="inp" inputmode="decimal"></div>
       <div v-else class="fld"><label for="i-r">{{ t('invRate') }}</label><input id="i-r" v-model="f.rate" class="inp" inputmode="decimal"></div>
     </div>
     <div v-if="f.kind === 'gov_bond' || f.kind === 'tbill'" class="fld"><label for="i-r2">{{ t('invRate') }}</label><input id="i-r2" v-model="f.rate" class="inp" inputmode="decimal" placeholder="7,45"></div>
@@ -184,6 +187,7 @@ async function del() {
       <span class="hint">{{ t('couponFreqHint') }}</span>
     </div>
 
+    <div v-if="f.kind === 'stocks' && parseAmount(f.amount) > 0 && parseAmount(f.units) > 0" class="hint" style="margin: 0;">{{ t('stockBuy', money(parseAmount(f.amount) / parseAmount(f.units)), f.currency) }}</div>
     <div class="fld">
       <label for="i-v">{{ t('currentValue') }}, {{ f.currency }}</label>
       <input id="i-v" v-model="f.current_value" class="inp" inputmode="decimal" :placeholder="t('optional')">

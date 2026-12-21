@@ -11,6 +11,7 @@ import { addPayout, convert, payKeyboard, PT } from "../_shared/payouts.ts";
 import { behindText, type Commit, newCommits, releaseText, UPSTREAM } from "../_shared/release.ts";
 import { AT, lowBalance, paceAlerts } from "../_shared/alerts2.ts";
 import { allowanceDue } from "../_shared/allowance.ts";
+import { refreshPrices } from "../_shared/quotes.ts";
 import { accruedInterest, couponDates, duePayouts, taxRate } from "../_shared/invest.ts";
 import { nextEventDate, turning } from "../_shared/home.ts";
 import { nowLocalHM, taskButtons, taskLine, T as TT } from "../_shared/tasks.ts";
@@ -181,6 +182,8 @@ async function releaseDaily(today: string) {
 
 async function daily(today: string) {
   await refreshRates(today);
+  // prețurile acțiunilor (toate familiile), ca valoarea să fie la zi și fără deschiderea aplicației
+  { const { data: st } = await db.from("investments").select("id, kind, code, units").eq("kind", "stocks").neq("status", "closed"); await refreshPrices(db, st ?? []).catch((e) => console.error("prețuri", e)); }
   await releaseDaily(today).catch((e) => console.error("versiune", e));
   await salaryNotice(today).catch((e) => console.error("salariu", e));
   const rates = await latestRates();

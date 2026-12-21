@@ -1,7 +1,7 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { S, investStatuses, investedMdl, toMdl, memberById, growthAt, liveInvestValue, liveInfo, isOwner, saveTaxRates } from '../store.js'
+import { S, investStatuses, investedMdl, toMdl, memberById, growthAt, liveInvestValue, liveInfo, isOwner, saveTaxRates, refreshQuotes } from '../store.js'
 import { TAX_DEFAULT } from '../lib/invest.js'
 import { parseAmount } from '../lib/format.js'
 import { toast } from '../components/Toast.js'
@@ -12,6 +12,7 @@ import AnimatedNumber from '../components/AnimatedNumber.vue'
 import { nowMs } from '../lib/live.js'
 
 // Impozitul reținut pe tipuri (setarea familiei; doar proprietarul o schimbă)
+onMounted(() => { refreshQuotes().catch(() => {}) })
 const TAX_KINDS = ['gov_bond', 'tbill', 'p2p', 'stocks', 'other']
 const taxOpen = ref(false)
 const taxEdit = ref({})
@@ -59,6 +60,13 @@ const hasClosed = computed(() => S.investments.some((i) => i.status === 'closed'
 function sub(i) {
   const bits = []
   if (i.code) bits.push(i.code)
+  // acțiuni: bucăți × prețul de acum și cât a crescut față de cât ai dat
+  if (i.kind === 'stocks' && Number(i.price) > 0 && Number(i.units) > 0) {
+    const buy = Number(i.amount) / Number(i.units)
+    bits.push(t('stockLine', String(Number(i.units)).replace('.', ','), money(Number(i.price)), i.price_currency || i.currency, money(buy)))
+    const v = investStatuses.value[i.id]?.value
+    if (v) bits.push((v >= Number(i.amount) ? '▲ +' : '▼ ') + Math.round(((v - Number(i.amount)) / Number(i.amount)) * 1000) / 10 + '%')
+  }
   if (i.rate) bits.push(String(Number(i.rate)).replace('.', ',') + '%')
   if (i.maturity_date) bits.push(t('matures', dateLong(i.maturity_date)))
   const an = investStatuses.value[i.id]?.annuity

@@ -526,7 +526,9 @@ export function investStatus(inv, today = todayISO()) {
   const returned = S.transactions.filter((x) => x.investment_id === inv.id && x.kind === 'divest')
     .reduce((s, x) => s + Number(x.amount), 0)
   const closed = inv.status === 'closed'
-  const value = closed ? 0 : inv.current_value != null ? Number(inv.current_value) : annuity ? annuity.remaining + annuity.accrued : ACCRUING.includes(inv.kind) ? amount + accrued : amount
+  // Acțiuni: bucăți × prețul de pe bursă (în moneda investiției), dacă e mai nou decât valoarea scrisă de mână
+  const stock = stockValue(inv)
+  const value = closed ? 0 : stock != null ? stock : inv.current_value != null ? Number(inv.current_value) : annuity ? annuity.remaining + annuity.accrued : ACCRUING.includes(inv.kind) ? amount + accrued : amount
   const totalGross = annuity ? annuity.totalInterest : inv.rate && inv.maturity_date && ACCRUING.includes(inv.kind)
     ? accruedInterest(amount, inv.rate, inv.start_date, inv.maturity_date)
     : null
@@ -536,6 +538,23 @@ export function investStatus(inv, today = todayISO()) {
   return { accrued, received, returned, value, closed, expectedAtMaturity: total, expectedGross: totalGross, tax: 1 - k, days, coupon: couponNet, annuity }
 }
 
+// Valoarea acțiunilor după preț: bucăți × preț, convertit din moneda bursei; null dacă nu avem preț
+export function stockValue(inv) {
+  if (inv.kind !== 'stocks' || !(Number(inv.units) > 0) || !(Number(inv.price) > 0)) return null
+  if (inv.current_value != null && inv.value_date && inv.price_at && inv.value_date > inv.price_at.slice(0, 10)) return null
+  const pc = inv.price_currency && CURRENCIES.includes(inv.price_currency) ? inv.price_currency : inv.currency
+  const v = Number(inv.units) * Number(inv.price)
+  return Math.round((pc === inv.currency ? v : toMdl(v, pc) / (S.rates[inv.currency] ?? 1)) * 100) / 100
+}
+// Prețurile acțiunilor: cerute serverului cel mult o dată la 30 de minute
+let quotesAt = 0
+export async function refreshQuotes(force = false) {
+  if (S.demo || !S.investments.some((i) => i.kind === 'stocks' && i.code && Number(i.units) > 0 && i.status !== 'closed')) return
+  if (!force && Date.now() - quotesAt < 30 * 60000) return
+  quotesAt = Date.now()
+  const { error } = await supabase.functions.invoke('quote', { body: {} })
+  if (!error) await loadAll().catch(() => {})
+}
 export const investStatuses = computed(() => Object.fromEntries(S.investments.map((i) => [i.id, investStatus(i)])))
 export const activeInvestments = computed(() => S.investments.filter((i) => i.status !== 'closed'))
 export const investMdl = computed(() =>
