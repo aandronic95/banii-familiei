@@ -11,7 +11,7 @@ import { addPayout, convert, payKeyboard, PT } from "../_shared/payouts.ts";
 import { behindText, type Commit, newCommits, releaseText, UPSTREAM } from "../_shared/release.ts";
 import { AT, lowBalance, paceAlerts } from "../_shared/alerts2.ts";
 import { allowanceDue } from "../_shared/allowance.ts";
-import { refreshPrices } from "../_shared/quotes.ts";
+import { getQuote, refreshPrices } from "../_shared/quotes.ts";
 import { accruedInterest, couponDates, duePayouts, taxRate } from "../_shared/invest.ts";
 import { nextEventDate, turning } from "../_shared/home.ts";
 import { nowLocalHM, taskButtons, taskLine, T as TT } from "../_shared/tasks.ts";
@@ -828,7 +828,9 @@ Deno.serve(async (req) => {
   }
   if (task === "setup") {
     const { data: cron } = await db.rpc("cron_status");
-    return new Response(JSON.stringify({ ok: true, task, cron }), { headers: { "content-type": "application/json" } });
+    // verificare: serverul ajunge la bursă? (prețul acțiunilor)
+    const quote = await getQuote("NVDA").catch(() => null);
+    return new Response(JSON.stringify({ ok: true, task, cron, quote }), { headers: { "content-type": "application/json" } });
   }
   // Aceeași sarcină vine și din baza de date, și din GitHub (rezervă): rulează o singură dată pe zi
   if (["daily", "weekly", "monthly"].includes(task) && !(await once(`run:${task}:${today}`))) {
